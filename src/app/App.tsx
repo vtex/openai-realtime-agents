@@ -9,6 +9,7 @@ import Image from "next/image";
 import Transcript from "./components/Transcript";
 import Events from "./components/Events";
 import BottomToolbar from "./components/BottomToolbar";
+import NexusConfigComponent from "./components/NexusConfig";
 
 // Types
 import { SessionStatus } from "@/app/types";
@@ -27,12 +28,14 @@ import { chatSupervisorScenario } from "@/app/agentConfigs/chatSupervisor";
 import { customerServiceRetailCompanyName } from "@/app/agentConfigs/customerServiceRetail";
 import { chatSupervisorCompanyName } from "@/app/agentConfigs/chatSupervisor";
 import { simpleHandoffScenario } from "@/app/agentConfigs/simpleHandoff";
+import { loadNexusAgents, NexusConfig } from "@/app/agentConfigs/nexus";
 
 // Map used by connect logic for scenarios defined via the SDK.
 const sdkScenarioMap: Record<string, RealtimeAgent[]> = {
   simpleHandoff: simpleHandoffScenario,
   customerServiceRetail: customerServiceRetailScenario,
   chatSupervisor: chatSupervisorScenario,
+  nexus: [], // Will be populated dynamically
 };
 
 import useAudioDownload from "./hooks/useAudioDownload";
@@ -66,6 +69,11 @@ function App() {
   const [selectedAgentConfigSet, setSelectedAgentConfigSet] = useState<
     RealtimeAgent[] | null
   >(null);
+
+  // Nexus-specific states
+  const [showNexusConfig, setShowNexusConfig] = useState(false);
+  const [nexusLoading, setNexusLoading] = useState(false);
+  const [nexusError, setNexusError] = useState<string | null>(null);
 
   const audioElementRef = useRef<HTMLAudioElement | null>(null);
   // Ref to identify whether the latest agent switch came from an automatic handoff
@@ -143,6 +151,12 @@ function App() {
       return;
     }
 
+    // Check if Nexus scenario is selected but not configured
+    if (finalAgentConfig === 'nexus' && sdkScenarioMap.nexus.length === 0) {
+      setShowNexusConfig(true);
+      return;
+    }
+
     const agents = allAgentSets[finalAgentConfig];
     const agentKeyToUse = agents[0]?.name || "";
 
@@ -194,6 +208,34 @@ function App() {
     return data.client_secret.value;
   };
 
+  const handleNexusConfig = async (config: NexusConfig) => {
+    setNexusLoading(true);
+    setNexusError(null);
+    
+    try {
+      // Load Nexus agents
+      const nexusAgents = await loadNexusAgents(config);
+      
+      // Update the scenario map and allAgentSets
+      sdkScenarioMap.nexus = nexusAgents;
+      allAgentSets.nexus = nexusAgents;
+      
+      // Set the loaded agents
+      setSelectedAgentConfigSet(nexusAgents);
+      setSelectedAgentName(nexusAgents[0]?.name || '');
+      setShowNexusConfig(false);
+      
+      // Trigger connection
+      if (nexusAgents.length > 0) {
+        await connectToRealtime();
+      }
+    } catch (error) {
+      setNexusError(error instanceof Error ? error.message : 'Failed to load Nexus agents');
+    } finally {
+      setNexusLoading(false);
+    }
+  };
+
   const connectToRealtime = async () => {
     const agentSetKey = searchParams.get("agentConfig") || "default";
     if (sdkScenarioMap[agentSetKey]) {
@@ -214,7 +256,9 @@ function App() {
 
         const companyName = agentSetKey === 'customerServiceRetail'
           ? customerServiceRetailCompanyName
-          : chatSupervisorCompanyName;
+          : agentSetKey === 'chatSupervisor'
+          ? chatSupervisorCompanyName
+          : 'Nexus Project';
         const guardrail = createModerationGuardrail(companyName);
 
         await connect({
@@ -431,6 +475,47 @@ function App() {
   }, [sessionStatus]);
 
   const agentSetKey = searchParams.get("agentConfig") || "default";
+
+  // Show Nexus configuration screen if needed
+  if (showNexusConfig) {
+    return (
+      <div className="text-base flex flex-col h-screen bg-gray-100 text-gray-800 relative">
+        <div className="p-5 text-lg font-semibold flex justify-between items-center">
+          <div
+            className="flex items-center cursor-pointer"
+            onClick={() => window.location.reload()}
+          >
+            <div>
+              <Image
+                src="/openai-logomark.svg"
+                alt="OpenAI Logo"
+                width={20}
+                height={20}
+                className="mr-2"
+              />
+            </div>
+            <div>
+              Realtime API <span className="text-gray-500">Agents - Nexus Integration</span>
+            </div>
+          </div>
+        </div>
+
+        <div className="flex-1 flex items-center justify-center p-8">
+          <div className="max-w-2xl w-full">
+            <NexusConfigComponent 
+              onConfigSubmit={handleNexusConfig} 
+              isLoading={nexusLoading}
+            />
+            {nexusError && (
+              <div className="mt-4 p-4 bg-red-50 border border-red-200 rounded-md">
+                <p className="text-red-800">{nexusError}</p>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="text-base flex flex-col h-screen bg-gray-100 text-gray-800 relative">
