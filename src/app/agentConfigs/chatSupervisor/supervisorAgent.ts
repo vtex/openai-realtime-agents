@@ -1,4 +1,5 @@
 import { RealtimeItem, tool } from '@openai/agents/realtime';
+import { debugTracer } from '../../lib/debugUtils';
 
 
 import {
@@ -148,6 +149,10 @@ export const supervisorAgentTools = [
 ];
 
 async function fetchResponsesMessage(body: any) {
+  const timerId = `supervisor-fetch-${Date.now()}`;
+  debugTracer.startTimer(timerId);
+  debugTracer.debug('[Supervisor] Fetching response from API', { agentName: 'supervisor' }, { body });
+  
   const response = await fetch('/api/responses', {
     method: 'POST',
     headers: {
@@ -158,11 +163,17 @@ async function fetchResponsesMessage(body: any) {
   });
 
   if (!response.ok) {
-    console.warn('Server returned an error:', response);
+    debugTracer.error('[Supervisor] Server returned an error', 
+      { agentName: 'supervisor' }, 
+      { status: response.status, statusText: response.statusText }
+    );
+    debugTracer.endTimer(timerId);
     return { error: 'Something went wrong.' };
   }
 
   const completion = await response.json();
+  debugTracer.debug('[Supervisor] Received completion', { agentName: 'supervisor' }, completion);
+  debugTracer.endTimer(timerId);
   return completion;
 }
 
@@ -189,18 +200,36 @@ async function handleToolCalls(
   addBreadcrumb?: (title: string, data?: any) => void,
 ) {
   let currentResponse = response;
+  let iterationCount = 0;
+  const maxIterations = 10; // Safety limit
+
+  debugTracer.info('[Supervisor] Starting tool call handling', { agentName: 'supervisor' });
 
   while (true) {
+    iterationCount++;
+    
+    if (iterationCount > maxIterations) {
+      debugTracer.error('[Supervisor] Too many tool call iterations', 
+        { agentName: 'supervisor' }, 
+        { iterationCount, maxIterations }
+      );
+      return { error: 'Too many tool call iterations' } as any;
+    }
+
     if (currentResponse?.error) {
+      debugTracer.error('[Supervisor] Response error', { agentName: 'supervisor' }, currentResponse.error);
       return { error: 'Something went wrong.' } as any;
     }
 
     const outputItems: any[] = currentResponse.output ?? [];
+    debugTracer.trace('[Supervisor] Output items', { agentName: 'supervisor' }, { count: outputItems.length, items: outputItems });
 
     // Gather all function calls in the output.
     const functionCalls = outputItems.filter((item) => item.type === 'function_call');
 
     if (functionCalls.length === 0) {
+      debugTracer.debug('[Supervisor] No more function calls, building final response', { agentName: 'supervisor' });
+      
       // No more function calls – build and return the assistant's final message.
       const assistantMessages = outputItems.filter((item) => item.type === 'message');
 
@@ -214,40 +243,64 @@ async function handleToolCalls(
         })
         .join('\n');
 
+      debugTracer.info('[Supervisor] Final response generated', 
+        { agentName: 'supervisor' }, 
+        { length: finalText.length, preview: finalText.substring(0, 100) + '...' }
+      );
       return finalText;
     }
+
+    debugTracer.info('[Supervisor] Processing function calls', 
+      { agentName: 'supervisor' }, 
+      { count: functionCalls.length, iteration: iterationCount }
+    );
 
     // For each function call returned by the supervisor model, execute it locally and append its
     // output to the request body as a `function_call_output` item.
     for (const toolCall of functionCalls) {
       const fName = toolCall.name;
       const args = JSON.parse(toolCall.arguments || '{}');
-      const toolRes = getToolResponse(fName);
+      
+      const toolTimerId = debugTracer.toolStart('supervisor', fName, args);
+      debugTracer.debug('[Supervisor] Executing local tool', { agentName: 'supervisor', toolName: fName }, args);
+      
+      try {
+        const toolRes = getToolResponse(fName);
+        debugTracer.toolEnd(toolTimerId, 'supervisor', fName, toolRes);
 
-      // Since we're using a local function, we don't need to add our own breadcrumbs
-      if (addBreadcrumb) {
-        addBreadcrumb(`[supervisorAgent] function call: ${fName}`, args);
-      }
-      if (addBreadcrumb) {
-        addBreadcrumb(`[supervisorAgent] function call result: ${fName}`, toolRes);
-      }
+        // Since we're using a local function, we don't need to add our own breadcrumbs
+        if (addBreadcrumb) {
+          addBreadcrumb(`[supervisorAgent] function call: ${fName}`, args);
+        }
+        if (addBreadcrumb) {
+          addBreadcrumb(`[supervisorAgent] function call result: ${fName}`, toolRes);
+        }
 
-      // Add function call and result to the request body to send back to realtime
-      body.input.push(
-        {
-          type: 'function_call',
-          call_id: toolCall.call_id,
-          name: toolCall.name,
-          arguments: toolCall.arguments,
-        },
-        {
-          type: 'function_call_output',
-          call_id: toolCall.call_id,
-          output: JSON.stringify(toolRes),
-        },
-      );
+        // Add function call and result to the request body to send back to realtime
+        body.input.push(
+          {
+            type: 'function_call',
+            call_id: toolCall.call_id,
+            name: toolCall.name,
+            arguments: toolCall.arguments,
+          },
+          {
+            type: 'function_call_output',
+            call_id: toolCall.call_id,
+            output: JSON.stringify(toolRes),
+          },
+        );
+      } catch (error) {
+        debugTracer.toolEnd(toolTimerId, 'supervisor', fName, null, error);
+        debugTracer.error('[Supervisor] Tool execution error', 
+          { agentName: 'supervisor', toolName: fName }, 
+          error
+        );
+        throw error;
+      }
     }
 
+    debugTracer.debug('[Supervisor] Fetching next response after tool calls', { agentName: 'supervisor' });
     // Make the follow-up request including the tool outputs.
     currentResponse = await fetchResponsesMessage(body);
   }
@@ -256,14 +309,14 @@ async function handleToolCalls(
 export const getNextResponseFromSupervisor = tool({
   name: 'getNextResponseFromSupervisor',
   description:
-    'Determines the next response whenever the agent faces a non-trivial decision, produced by a highly intelligent supervisor agent. Returns a message describing what to do next.',
+    'Ask the supervisor agent to generate a response based on the conversation history and relevant context from the last user message. The supervisor has access to several tools and will generate a high-quality, informed response.',
   parameters: {
-    type: 'object',
+    type: 'object' as const,
     properties: {
       relevantContextFromLastUserMessage: {
         type: 'string',
         description:
-          'Key information from the user described in their most recent message. This is critical to provide as the supervisor agent with full context as the last message might not be available. Okay to omit if the user message didn\'t add any new information.',
+          'Key details from the most recent user message that the supervisor should know about (e.g., specific information the user provided). Can be empty if no relevant details.',
       },
     },
     required: ['relevantContextFromLastUserMessage'],
@@ -274,12 +327,22 @@ export const getNextResponseFromSupervisor = tool({
       relevantContextFromLastUserMessage: string;
     };
 
+    debugTracer.info('[Supervisor] getNextResponseFromSupervisor called', 
+      { agentName: 'supervisor', toolName: 'getNextResponseFromSupervisor' }, 
+      { relevantContext: relevantContextFromLastUserMessage }
+    );
+
     const addBreadcrumb = (details?.context as any)?.addTranscriptBreadcrumb as
       | ((title: string, data?: any) => void)
       | undefined;
 
     const history: RealtimeItem[] = (details?.context as any)?.history ?? [];
     const filteredLogs = history.filter((log) => log.type === 'message');
+
+    debugTracer.debug('[Supervisor] Preparing supervisor request', 
+      { agentName: 'supervisor' }, 
+      { historyLength: history.length, messageCount: filteredLogs.length }
+    );
 
     const body: any = {
       model: 'gpt-4.1',
@@ -305,13 +368,20 @@ export const getNextResponseFromSupervisor = tool({
 
     const response = await fetchResponsesMessage(body);
     if (response.error) {
+      debugTracer.error('[Supervisor] Initial response error', { agentName: 'supervisor' }, response.error);
       return { error: 'Something went wrong.' };
     }
 
     const finalText = await handleToolCalls(body, response, addBreadcrumb);
     if ((finalText as any)?.error) {
+      debugTracer.error('[Supervisor] Tool handling error', { agentName: 'supervisor' }, finalText);
       return { error: 'Something went wrong.' };
     }
+
+    debugTracer.info('[Supervisor] Successfully generated response', 
+      { agentName: 'supervisor' }, 
+      { responseLength: (finalText as string).length }
+    );
 
     return { nextResponse: finalText as string };
   },

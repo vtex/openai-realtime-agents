@@ -68,16 +68,28 @@ export function useHandleSessionHistory() {
   /* ----------------------- event handlers ------------------------- */
 
   function handleAgentToolStart(details: any, _agent: any, functionCall: any) {
+    console.log('[Tool Handler] Tool start event triggered');
+    console.log('[Tool Handler] Agent:', _agent?.name);
+    console.log('[Tool Handler] Function call:', functionCall);
+    console.log('[Tool Handler] Details:', details);
+    
     const lastFunctionCall = extractFunctionCallByName(functionCall.name, details?.context?.history);
     const function_name = lastFunctionCall?.name;
     const function_args = lastFunctionCall?.arguments;
+
+    console.log('[Tool Handler] Extracted function name:', function_name);
+    console.log('[Tool Handler] Extracted function args:', function_args);
 
     addTranscriptBreadcrumb(
       `function call: ${function_name}`,
       function_args
     );    
   }
+  
   function handleAgentToolEnd(details: any, _agent: any, _functionCall: any, result: any) {
+    console.log('[Tool Handler] Tool end event triggered');
+    console.log('[Tool Handler] Result:', result);
+    
     const lastFunctionCall = extractFunctionCallByName(_functionCall.name, details?.context?.history);
     addTranscriptBreadcrumb(
       `function call result: ${lastFunctionCall?.name}`,

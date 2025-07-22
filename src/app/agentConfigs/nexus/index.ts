@@ -18,6 +18,11 @@ export async function loadNexusAgents(config: NexusConfig): Promise<RealtimeAgen
   try {
     // Fetch team data from API
     const teamResponse = await fetchNexusTeam(config);
+    console.log('[loadNexusAgents] Team response from API:', JSON.stringify(teamResponse, null, 2));
+    console.log('[loadNexusAgents] Number of agents from API:', teamResponse.agents.length);
+    teamResponse.agents.forEach(agent => {
+      console.log(`[loadNexusAgents] API Agent: ${agent.name} (UUID: ${agent.uuid})`);
+    });
     
     // Parse CSV files if provided
     let csvAgents: AgentCSVRow[] = [];
