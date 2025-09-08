@@ -249,6 +249,14 @@ function App() {
         // Ensure the selectedAgentName is first so that it becomes the root
         const reorderedAgents = [...sdkScenarioMap[agentSetKey]];
         const idx = reorderedAgents.findIndex((a) => a.name === selectedAgentName);
+        
+        console.log('[connectToRealtime] Selected agent name:', selectedAgentName);
+        console.log('[connectToRealtime] Found index:', idx);
+        console.log('[connectToRealtime] All agents in scenario:', reorderedAgents.map(a => ({
+          name: a.name,
+          toolCount: (a as any).tools?.length || 0
+        })));
+        
         if (idx > 0) {
           const [agent] = reorderedAgents.splice(idx, 1);
           reorderedAgents.unshift(agent);
@@ -260,6 +268,28 @@ function App() {
           ? chatSupervisorCompanyName
           : 'Nexus Project';
         const guardrail = createModerationGuardrail(companyName);
+
+        // Log detailed agent information before connecting
+        console.log('[connectToRealtime] About to connect with agents:');
+        reorderedAgents.forEach((agent, index) => {
+          console.log(`[connectToRealtime] Agent ${index}: ${agent.name}`);
+          console.log(`  - Has tools property: ${!!(agent as any).tools}`);
+          console.log(`  - Tool count: ${(agent as any).tools?.length || 0}`);
+          console.log(`  - Tool names: ${((agent as any).tools || []).map((t: any) => t.name).join(', ')}`);
+          console.log(`  - Agent object keys: ${Object.keys(agent).join(', ')}`);
+          
+          // Log each tool in detail
+          if ((agent as any).tools && Array.isArray((agent as any).tools)) {
+            (agent as any).tools.forEach((tool: any, toolIndex: number) => {
+              console.log(`  - Tool ${toolIndex} details:`, {
+                name: tool.name,
+                type: typeof tool,
+                hasExecute: !!(tool as any).execute,
+                keys: Object.keys(tool || {})
+              });
+            });
+          }
+        });
 
         await connect({
           getEphemeralKey: async () => EPHEMERAL_KEY,

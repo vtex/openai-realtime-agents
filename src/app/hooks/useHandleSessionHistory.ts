@@ -70,8 +70,19 @@ export function useHandleSessionHistory() {
   function handleAgentToolStart(details: any, _agent: any, functionCall: any) {
     console.log('[Tool Handler] Tool start event triggered');
     console.log('[Tool Handler] Agent:', _agent?.name);
+    console.log('[Tool Handler] Agent object:', _agent);
     console.log('[Tool Handler] Function call:', functionCall);
     console.log('[Tool Handler] Details:', details);
+    
+    // Log available tools on the agent
+    if (_agent && (_agent as any).tools) {
+      console.log('[Tool Handler] Available tools on agent:');
+      (_agent as any).tools.forEach((tool: any, index: number) => {
+        console.log(`  - Tool ${index}: ${tool.name || tool}`);
+      });
+    } else {
+      console.log('[Tool Handler] No tools property found on agent');
+    }
     
     const lastFunctionCall = extractFunctionCallByName(functionCall.name, details?.context?.history);
     const function_name = lastFunctionCall?.name;

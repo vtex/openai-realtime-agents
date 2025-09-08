@@ -48,6 +48,19 @@ export function useRealtimeSession(callbacks: RealtimeSessionCallbacks = {}) {
   function handleTransportEvent(event: any) {
     debugTracer.trace(`Transport event received`, {}, { type: event.type, event });
     
+    // Log function-related events for debugging
+    if (event.type && event.type.includes('function')) {
+      console.log('[Transport Event - Function Related]', {
+        type: event.type,
+        name: event.name,
+        functionName: event.function_name,
+        callId: event.call_id,
+        hasArguments: !!event.arguments,
+        eventKeys: Object.keys(event),
+        fullEvent: event
+      });
+    }
+    
     // Handle additional server events that aren't managed by the session
     switch (event.type) {
       case "conversation.item.input_audio_transcription.completed": {
@@ -98,6 +111,20 @@ export function useRealtimeSession(callbacks: RealtimeSessionCallbacks = {}) {
       lastMessage
     });
     
+    // Debug log tool availability during handoff
+    const currentSession = sessionRef.current;
+    const currentAgent = (currentSession as any)?.agent;
+    const newAgent = currentAgent?.handoffs?.find((h: any) => h.name === agentName);
+    
+    console.log('[Agent Handoff] Tool availability check:', {
+      fromAgent: currentAgent?.name,
+      fromAgentTools: (currentAgent?.tools || []).map((t: any) => t.name),
+      toAgent: agentName,
+      toAgentTools: (newAgent?.tools || []).map((t: any) => t.name),
+      toAgentFound: !!newAgent,
+      sessionState: !!currentSession
+    });
+    
     callbacks.onAgentHandoff?.(agentName);
   };
 
@@ -136,7 +163,7 @@ export function useRealtimeSession(callbacks: RealtimeSessionCallbacks = {}) {
 
   const handleGuardrailTripped = (guardrail: any, item: any) => {
     debugTracer.warn(`Guardrail tripped`, {}, { guardrail, item });
-    historyHandlers.handleGuardrailTripped(guardrail, item);
+    historyHandlers.handleGuardrailTripped(guardrail, item, null);
   };
 
   useEffect(() => {
@@ -146,6 +173,85 @@ export function useRealtimeSession(callbacks: RealtimeSessionCallbacks = {}) {
       // Log server errors
       sessionRef.current.on("error", (...args: any[]) => {
         debugTracer.error(`Session error`, {}, args[0]);
+        
+        // Enhanced logging for tool-related errors
+        if (args[0] && typeof args[0] === 'object' && args[0].message) {
+          const errorMessage = args[0].message;
+          
+          // Check for tool not found errors
+          if (errorMessage.includes('Tool') && errorMessage.includes('not found')) {
+            // Extract tool name from error message
+            const toolNameMatch = errorMessage.match(/Tool\s+(\S+)\s+not found/);
+            const toolName = toolNameMatch ? toolNameMatch[1] : 'unknown';
+            
+            // Get current session state
+            const currentSession = sessionRef.current;
+            const currentAgent = (currentSession as any)?.agent;
+            const availableTools = currentAgent?.tools || [];
+            
+            console.error('[Session Error] TOOL NOT FOUND - Detailed Debug Information:', {
+              // Error details
+              errorMessage: errorMessage,
+              toolNotFound: toolName,
+              errorObject: args[0],
+              
+              // Current agent information
+              currentAgentName: currentAgent?.name || 'NO_AGENT',
+              currentAgentId: currentAgent?.id || 'NO_ID',
+              currentAgentType: currentAgent?.constructor?.name || 'UNKNOWN_TYPE',
+              
+              // Available tools on current agent
+              availableToolCount: availableTools.length,
+              availableToolNames: availableTools.map((t: any) => t.name),
+              availableToolsDetails: availableTools.map((t: any) => ({
+                name: t.name,
+                type: typeof t,
+                hasExecute: !!(t as any).execute,
+                description: t.description
+              })),
+              
+              // Session state
+              sessionConnected: !!currentSession,
+              sessionTransportType: currentSession?.transport?.constructor?.name,
+              sessionModelConfig: (currentSession as any)?.config,
+              
+              // Check if this might be a handoff issue
+              possibleHandoffIssue: currentAgent?.handoffs?.map((h: any) => ({
+                name: h.name,
+                tools: h.tools?.length || 0
+              })),
+              
+              // Full session dump for deep debugging
+              sessionKeys: currentSession ? Object.keys(currentSession) : [],
+              agentKeys: currentAgent ? Object.keys(currentAgent) : [],
+              
+              // Stack trace for context
+              stackTrace: new Error().stack
+            });
+            
+            // Additional check: Log if the tool might exist on a different agent
+            if (currentAgent?.handoffs) {
+              for (const handoffAgent of currentAgent.handoffs) {
+                const handoffTools = (handoffAgent as any)?.tools || [];
+                const hasToolOnHandoff = handoffTools.some((t: any) => t.name === toolName);
+                if (hasToolOnHandoff) {
+                  console.error(`[Session Error] WARNING: Tool "${toolName}" exists on handoff agent "${handoffAgent.name}" but not on current agent "${currentAgent.name}"`);
+                }
+              }
+            }
+          }
+          
+          // Log other types of errors with context
+          else {
+            console.error('[Session Error] Non-tool error occurred:', {
+              errorMessage: errorMessage,
+              errorObject: args[0],
+              currentAgent: (sessionRef.current as any)?.agent?.name,
+              sessionState: sessionRef.current ? 'connected' : 'disconnected'
+            });
+          }
+        }
+        
         logServerEvent({
           type: "error",
           message: args[0],
@@ -163,14 +269,63 @@ export function useRealtimeSession(callbacks: RealtimeSessionCallbacks = {}) {
       // additional transport events
       sessionRef.current.on("transport_event", handleTransportEvent);
       
-      // Additional debug events
-      sessionRef.current.on("agent_response_start", (agent: any) => {
-        debugTracer.agentEvent(agent?.name || 'unknown', 'response_start');
+      // Debug function call attempts
+      sessionRef.current.on("transport_event", (event: any) => {
+        // Log function call start to capture the function name
+        if (event.type === "response.function_call.start") {
+          const functionName = event.name || 'unknown';
+          const currentSession = sessionRef.current;
+          const currentAgent = (currentSession as any)?.agent;
+          const availableTools = currentAgent?.tools || [];
+          
+          console.log('[Function Call Start] Tool invocation started:', {
+            functionName: functionName,
+            callId: event.call_id,
+            eventType: event.type,
+            currentAgent: currentAgent?.name || 'NO_AGENT',
+            isToolAvailable: availableTools.some((t: any) => t.name === functionName),
+            availableTools: availableTools.map((t: any) => t.name),
+            eventDetails: event,
+            // Debug session structure
+            sessionStructure: {
+              hasSession: !!currentSession,
+              sessionKeys: currentSession ? Object.keys(currentSession) : [],
+              hasAgent: !!currentAgent,
+              agentFromSession: !!(currentSession as any)?.agent
+            }
+          });
+          
+          // Warn if tool is not available
+          if (!availableTools.some((t: any) => t.name === functionName)) {
+            console.error(`[Function Call Warning] Tool "${functionName}" is NOT available on agent "${currentAgent?.name || 'NO_AGENT'}". This will likely cause an error.`);
+          }
+        }
+        
+        // Also log when arguments are done to see the full call details
+        if (event.type === "response.function_call_arguments.done") {
+          console.log('[Function Call Arguments] Function call arguments completed:', {
+            callId: event.call_id,
+            arguments: event.arguments,
+            eventType: event.type,
+            itemId: event.item_id,
+            eventId: event.event_id,
+            // Try to get function name from any available field
+            possibleFunctionName: event.name || event.function_name || event.function || 'unknown',
+            fullEvent: event
+          });
+        }
+        
+        // Log the actual function call execution
+        if (event.type === "function_call" || event.type === "response.function_call") {
+          console.log('[Function Call Event] Function call event detected:', {
+            type: event.type,
+            name: event.name,
+            functionName: event.function_name,
+            fullEvent: event
+          });
+        }
       });
-      
-      sessionRef.current.on("agent_response_end", (agent: any) => {
-        debugTracer.agentEvent(agent?.name || 'unknown', 'response_end');
-      });
+
     }
   }, [sessionRef.current]);
 
@@ -225,10 +380,52 @@ export function useRealtimeSession(callbacks: RealtimeSessionCallbacks = {}) {
         outputGuardrails: outputGuardrails ?? [],
         context: extraContext ?? {},
       });
+      
+      // Debug log the session creation and tool registration
+      console.log('[Session Creation] New RealtimeSession created with agent tools:', {
+        agentName: rootAgent.name,
+        agentTools: (rootAgent as any).tools?.map((t: any) => ({
+          name: t.name,
+          type: typeof t,
+          hasExecute: !!(t as any).execute,
+          description: t.description
+        })) || [],
+        toolCount: (rootAgent as any).tools?.length || 0,
+        handoffAgents: (rootAgent as any).handoffs?.map((h: any) => ({
+          name: h.name,
+          toolCount: h.tools?.length || 0
+        })) || [],
+        sessionType: sessionRef.current?.constructor?.name,
+        sessionKeys: Object.keys(sessionRef.current || {})
+      });
 
       try {
         await sessionRef.current.connect({ apiKey: ek });
         debugTracer.info(`Successfully connected to realtime session`, {});
+        
+        // Debug: Check session state after connection
+        console.log('[Session Connected] Verifying session state:', {
+          sessionExists: !!sessionRef.current,
+          sessionType: sessionRef.current?.constructor?.name,
+          hasAgent: !!(sessionRef.current as any)?.agent,
+          agentName: (sessionRef.current as any)?.agent?.name,
+          agentTools: (sessionRef.current as any)?.agent?.tools?.map((t: any) => t.name) || [],
+          sessionKeys: sessionRef.current ? Object.keys(sessionRef.current) : [],
+          // Try to find agent in different places
+          possibleAgentLocations: {
+            directAgent: !!(sessionRef.current as any)?.agent,
+            rootAgent: !!(sessionRef.current as any)?.rootAgent,
+            currentAgent: !!(sessionRef.current as any)?.currentAgent,
+            _agent: !!(sessionRef.current as any)?._agent,
+            agentInTransport: !!(sessionRef.current as any)?.transport?.agent,
+          }
+        });
+        
+        // If we can't find the agent, let's look deeper
+        if (!(sessionRef.current as any)?.agent) {
+          console.log('[Session Connected] Agent not found at expected location, inspecting session:', sessionRef.current);
+        }
+        
         updateStatus('CONNECTED');
       } catch (error) {
         debugTracer.error(`Failed to connect to realtime session`, {}, error);
@@ -262,7 +459,21 @@ export function useRealtimeSession(callbacks: RealtimeSessionCallbacks = {}) {
   const sendUserText = useCallback((text: string) => {
     assertconnected();
     debugTracer.info(`Sending user text`, {}, { text });
-    sessionRef.current!.sendUserText(text);
+    // Use the transport to send the text as an event
+    sessionRef.current!.transport.sendEvent({
+      type: 'conversation.item.create',
+      item: {
+        type: 'message',
+        role: 'user',
+        content: [
+          {
+            type: 'input_text',
+            text: text
+          }
+        ]
+      }
+    } as any);
+    sessionRef.current!.transport.sendEvent({ type: 'response.create' } as any);
   }, []);
 
   const sendEvent = useCallback((ev: any) => {

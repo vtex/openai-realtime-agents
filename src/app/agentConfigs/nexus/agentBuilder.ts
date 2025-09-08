@@ -128,6 +128,12 @@ function createToolsFromNexusSkills(
       });
 
       debugTracer.info(`Created tool: ${func.name}`, { agentName, toolName: func.name });
+      console.log(`[createToolsFromNexusSkills] Tool created:`, {
+        name: openAITool.name,
+        description: openAITool.description,
+        hasExecute: !!(openAITool as any).execute,
+        tool: openAITool
+      });
       tools.push(openAITool);
     }
   }
@@ -136,6 +142,11 @@ function createToolsFromNexusSkills(
     { agentName }, 
     { toolNames: tools.map(t => t.name) }
   );
+  console.log(`[createToolsFromNexusSkills] Final tools array for ${agentName}:`, tools.map(t => ({
+    name: t.name,
+    type: typeof t,
+    hasExecute: !!(t as any).execute
+  })));
   return tools;
 }
 
@@ -178,6 +189,12 @@ export function buildAgentFromNexus(
     debugTracer.debug(`Added collaboration instructions`, { agentName: nexusAgent.name });
   }
 
+  // Add a warning if no tools are available
+  if (openAITools.length === 0) {
+    instructions += `\n\n## Important: No Tools Available\nYou currently have no tools available. Do not attempt to call any functions. If a user asks for something that would require a tool (like checking weather, looking up information, etc.), politely explain that you don't have the capability to perform that specific action at the moment and suggest alternatives or ask if there's something else you can help with through conversation.`;
+    debugTracer.warn(`No tools available for agent ${nexusAgent.name}`, { agentName: nexusAgent.name });
+  }
+
   // Create the agent
   const agent = new RealtimeAgent({
     name: nexusAgent.id || nexusAgent.name.toLowerCase().replace(/\s+/g, '_'),
@@ -195,6 +212,32 @@ export function buildAgentFromNexus(
       toolNames: openAITools.map(t => t.name),
       handoffCount: (otherAgents || []).length
     }
+  );
+
+  // Log the actual agent object to verify tools are attached
+  console.log(`[buildAgentFromNexus] Agent built:`, {
+    name: agent.name,
+    hasTools: !!(agent as any).tools,
+    toolCount: (agent as any).tools?.length || 0,
+    toolNames: (agent as any).tools?.map((t: any) => t.name) || [],
+    agentKeys: Object.keys(agent),
+    agent: agent
+  });
+
+  // Verify each tool has proper structure
+  console.log(`[buildAgentFromNexus] Tool verification for ${agent.name}:`, 
+    (agent as any).tools?.map((tool: any, index: number) => ({
+      index,
+      name: tool.name,
+      type: typeof tool,
+      hasExecute: typeof tool.execute === 'function',
+      executeType: typeof tool.execute,
+      hasDescription: !!tool.description,
+      hasParameters: !!tool.parameters,
+      toolKeys: Object.keys(tool || {}),
+      // Check if this is a proper tool object
+      isValidTool: !!(tool.name && typeof tool.execute === 'function')
+    }))
   );
 
   return agent;
@@ -248,6 +291,7 @@ ${collaborationSection}
 - Provide clear context to the receiving agent about what the user needs
 - Monitor for situations where a different agent might be better suited
 - You can take back control if needed to redirect or clarify
+- IMPORTANT: Before handing off to an agent, check if they have the necessary tools available. If an agent has no tools listed, do not hand off tasks that would require tool usage.
 
 # Error Handling
 - If an agent's tool fails or returns an error, acknowledge the issue gracefully
@@ -306,6 +350,11 @@ export async function buildNexusAgents(
   for (const apiAgent of apiAgents) {
     debugTracer.debug(`Creating collaborator agent: ${apiAgent.name}`, { agentName: apiAgent.name });
     const csvData = csvAgents.find(csv => csv.uuid === apiAgent.uuid);
+    
+    if (!csvData) {
+      console.warn(`[buildNexusAgents] WARNING: Agent ${apiAgent.name} (UUID: ${apiAgent.uuid}) has no CSV data and may not function properly`);
+    }
+    
     const agent = buildAgentFromNexus(apiAgent, csvData, toolsData);
     collaboratorAgents.push(agent);
   }
